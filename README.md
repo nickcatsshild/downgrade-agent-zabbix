@@ -54,8 +54,9 @@ O script executa estas etapas:
 3. Configura o repositório oficial 6.0 e a preferência APT para o Agent 2 e seus plugins.
 4. Seleciona os pacotes 6.0.x do agente e dos plugins já instalados. Se algum plugin não tiver versão disponível, interrompe antes de parar o serviço.
 5. Simula a instalação e baixa os pacotes antes da interrupção.
-6. Para o agente, instala os pacotes e repõe os arquivos originais de `/etc/zabbx`, incluindo configuração, includes e PSK armazenados nessa pasta.
-7. Bloqueia os pacotes com `apt-mark hold`, reinicia o serviço e verifica se ele permanece ativo após três segundos.
+6. Para o agente, instala os pacotes e repõe os arquivos originais de `/etc/zabbix`, incluindo configuração, includes e PSK armazenados nessa pasta.
+7. Confere a versão instalada de cada pacote e interrompe se algum plugin ainda estiver fora da série 6.0.
+8. Bloqueia os pacotes com `apt-mark hold`, reinicia o serviço e verifica se ele permanece ativo após cinco segundos.
 
 Os arquivos existentes fora de `/etc/zabbix` não fazem parte do backup de configuração do script. Os repositórios de outras versões não são removidos. O script não realiza downgrade do proxy ou do servidor Zabbix.
 
@@ -69,6 +70,56 @@ apt-mark showhold
 ```
 
 A versão deve começar com `6.0.` e o serviço deve estar `active (running)`. No frontend Zabbix, confirme que os itens desse host voltaram a receber dados pelo proxy. O estado ativo do serviço confirma apenas a execução local.
+
+## 5. Localizar o script no Ubuntu Server
+
+Se o download foi feito com `cd ~`, o arquivo estará na pasta pessoal do usuário que executou o download. Para conferir o caminho e o arquivo:
+
+```bash
+echo "$HOME"
+ls -l "$HOME/downgrade-agent-zabbix.sh"
+```
+
+Para `root`, essa pasta normalmente é `/root`. Para `adm.segura`, normalmente é `/home/adm.segura`. Usar `sudo` para executar o script não move o arquivo para `/root`.
+
+Se não souber onde ele foi salvo, procure nas pastas de usuários:
+
+```bash
+sudo find /home /root /tmp /opt -type f -name 'downgrade-agent-zabbix.sh' -print
+```
+
+Se não encontrar, faça uma busca no sistema de arquivos raiz (pode demorar; `-xdev` não pesquisa outros sistemas de arquivos montados):
+
+```bash
+sudo find / -xdev -type f -name 'downgrade-agent-zabbix.sh' -print 2>/dev/null
+```
+
+Use o caminho completo retornado. Por exemplo, se o resultado for `/home/adm.segura/downgrade-agent-zabbix.sh`:
+
+```bash
+sudo bash /home/adm.segura/downgrade-agent-zabbix.sh
+```
+
+Não é necessário executar novamente se o downgrade já foi concluído e validado.
+
+## 6. Excluir o script depois de usar
+
+Após confirmar o serviço ativo e a chegada dos dados no Zabbix, o arquivo `.sh` pode ser excluído. Isso não desinstala o agente, não altera o conf e não remove os bloqueios de atualização ou os backups.
+
+Confira o caminho antes de excluir. Se o arquivo estiver na sua pasta pessoal:
+
+```bash
+ls -l "$HOME/downgrade-agent-zabbix.sh"
+rm -i -- "$HOME/downgrade-agent-zabbix.sh"
+```
+
+O `rm -i` pede confirmação. Se estiver em outra pasta, use o caminho encontrado na busca. Exemplo:
+
+```bash
+sudo rm -i -- /home/adm.segura/downgrade-agent-zabbix.sh
+```
+
+Escolha o comando que corresponde ao arquivo encontrado. Exclua somente o `.sh`; mantenha os backups em `/var/backups/zabbix-agent2-XXXXXXXX/` para eventual recuperação.
 
 ## Backup e preservação do conf
 

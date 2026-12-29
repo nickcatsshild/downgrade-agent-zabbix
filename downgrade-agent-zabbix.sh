@@ -64,22 +64,33 @@ EOF
 chmod 644 /etc/apt/preferences.d/zabbix-agent2-60
 apt-get update
 
-packages=(zabbix-agent2)
-while read -r package status; do
-    if [[ "$status" == installed && "$package" == zabbix-agent2-plugin-* ]]; then
-        packages+=("$package")
-    fi
-done < <(dpkg-query -W -f='${binary:Package} ${db:Status-Status}\n')
+# Consulta explicita: inclui todos os plugins instalados, mesmo que estejam
+# em outra serie ou bloqueados com apt-mark hold.
+dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Status}\n' \
+    'zabbix-agent2*' > "$tmp/inventory"
+cat "$tmp/inventory"
+mapfile -t packages < <(
+    awk '$3 == "installed" &&
+        ($1 ~ /^zabbix-agent2(:[^ ]+)?$/ ||
+         $1 ~ /^zabbix-agent2-plugin-/) {print $1}' "$tmp/inventory"
+)
+(( ${#packages[@]} > 0 )) || die "Nenhum pacote instalado identificado."
 
 targets=()
 for package in "${packages[@]}"; do
-    version=$(apt-cache madison "$package" |
-        awk '$3 ~ /^([0-9]+:)?6[.]0[.]/ {print $3}' | sort -Vu | tail -n 1)
+    # Compara versoes pelo dpkg, incluindo epoch e revisao Debian.
+    apt-cache madison "$package" > "$tmp/versions"
+    version=''
+    while read -r candidate; do
+        if [[ -z "$version" ]] || dpkg --compare-versions "$candidate" gt "$version"; then
+            version=$candidate
+        fi
+    done < <(awk '$3 ~ /^([0-9]+:)?6[.]0[.]/ {print $3}' "$tmp/versions")
     [[ -n "$version" ]] || die "Sem pacote 6.0 para $package; servico nao interrompido."
     targets+=("$package=$version")
 done
 
-options=(-y --no-remove --allow-downgrades --allow-change-held-packages
+options=(-y --reinstall --no-remove --allow-downgrades --allow-change-held-packages
     -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 printf 'Pacote selecionado: %s\n' "${targets[@]}"
 apt-get --simulate "${options[@]}" install "${targets[@]}"
@@ -92,13 +103,35 @@ apt-get "${options[@]}" install "${targets[@]}"
 # Preserva conf, includes e PSK existentes, com permissoes e proprietarios.
 cp -a "$backup/zabbix/." /etc/zabbix/
 restore_needed=0
+
+# Nao declara sucesso nem inicia com plugins de outra serie.
+# Confere a versao exata solicitada de cada pacote.
+for target in "${targets[@]}"; do
+    package=${target%%=*}
+    expected=${target#*=}
+    actual=$(dpkg-query -W -f='${Version}' "$package")
+    state=$(dpkg-query -W -f='${db:Status-Status}' "$package")
+    [[ "$state" == installed && "$actual" == "$expected" ]] ||
+        die "$package nao ficou na versao esperada: $actual ($state), esperado $expected."
+done
+
+# Redescobre os plugins apos a transacao para detectar pacotes adicionais.
+dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Status}\n' \
+    'zabbix-agent2*' > "$tmp/installed"
+while read -r package version state; do
+    if [[ "$state" == installed && "$package" == zabbix-agent2-plugin-* ]]; then
+        [[ "$version" =~ ^([0-9]+:)?6\.0\. ]] ||
+            die "Plugin incompativel ainda instalado: $package $version"
+    fi
+done < "$tmp/installed"
+cat "$tmp/installed"
 apt-mark hold "${packages[@]}"
 
 if ! systemctl restart zabbix-agent2; then
     journalctl -u zabbix-agent2 -n 50 --no-pager
     die "Falha ao reiniciar; verifique parametros do conf incompativeis com 6.0."
 fi
-sleep 3
+sleep 5
 if ! systemctl is-active --quiet zabbix-agent2; then
     journalctl -u zabbix-agent2 -n 50 --no-pager
     die "O servico parou apos iniciar."
